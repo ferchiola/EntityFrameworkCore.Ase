@@ -1203,6 +1203,64 @@ ASE real), 0 fallos.
 
 Versión bumpeada a `0.1.7` (pendiente de publicar).
 
+## Reemplazado `AdoNetCore.AseClient` por `Chiola.AseClient` (2026-07-31)
+
+A pedido explícito del usuario: la dependencia del driver pasa de `AdoNetCore.AseClient` 0.19.2 (el
+paquete de terceros de DataAction) a `Chiola.AseClient` 9.0.0 — nuestro propio fork (ver
+`projects/AseClient/`), creado justamente para arreglar bugs reales del driver encontrados mientras se
+construía este provider (`ClearPool`/`ClearPools` que no hacían nada, pool sin limpieza proactiva de
+conexiones idle — ver `AseClient/DECISIONS.md`) en vez de seguir acumulando workarounds acá.
+
+Cambio mínimo en `src/EntityFrameworkCore.Ase/EntityFrameworkCore.Ase.csproj`:
+`<PackageReference Include="AdoNetCore.AseClient" Version="0.19.2" />` →
+`<PackageReference Include="Chiola.AseClient" Version="9.0.0" />`. No hizo falta tocar ningún `.cs`:
+el fork mantiene el mismo `AssemblyName`/namespace raíz (`AdoNetCore.AseClient`) que el original — solo
+cambia el `PackageId` de NuGet — así que todo el código existente (`using AdoNetCore.AseClient;`,
+`AseConnection`, etc.) sigue compilando igual.
+
+**Versión de este paquete también saltó a `9.0.0`** (de `0.1.8`) — mismo criterio que se le aplicó a
+`Chiola.AseClient`: el número de versión pasa a señalar el target framework (`net9.0`, el único que
+soporta este provider) en vez de seguir un contador incremental de `0.x`. Los dos paquetes quedan con
+el mismo número de versión a partir de acá, a propósito.
+
+### Verificación
+
+- Bloqueado brevemente por lag de indexación de nuget.org: `Chiola.AseClient` 9.0.0 recién publicado
+  tardó en aparecer para `dotnet restore`/`NU1102` — no es un error real, solo hay que esperar a que
+  nuget.org lo indexe (mismo patrón visto antes con `Chiola.EntityFrameworkCore.Ase` 0.1.7). Se
+  destrabó limpiando además la caché HTTP local de NuGet (`dotnet nuget locals http-cache --clear`) —
+  sin eso, el restore seguía fallando un rato más incluso después de que el paquete ya estaba
+  indexado, porque el cliente tenía cacheada la respuesta "no encontrado" anterior.
+- `dotnet build` de la solución completa: compila limpio, 0 errores, una vez restaurada la versión
+  nueva de `Chiola.AseClient`.
+- **Falsa alarma real, investigada a fondo antes de publicar**: al correr la suite completa de tests
+  contra ASE real, la suite unitaria pasó (40/40) pero la funcional se colgó — VSTest la abortó con
+  "Proceso de host de pruebas bloqueado". Dado que este cambio reemplaza el driver de dependencia,
+  se investigó en serio en vez de asumir que era un problema ambiental menor (podría haber sido una
+  regresión real de `Chiola.AseClient`). Se aisló con un programa mínimo standalone (sin EF Core, sin
+  VSTest) que reprodujo el colgue en un `CREATE TABLE` simple — confirmado que colgaba tanto con el
+  paquete publicado como con el código fuente local de `Chiola.AseClient` (descartando un problema de
+  empaquetado), y tanto con pooling activado como desactivado (descartando el pool/`ClearPool`/idle
+  sweep como causa). Chequeando `sp_who` en otra conexión mientras estaba colgado, apareció la causa
+  real: la sesión estaba en estado `LOG SUSPEND` — el log de transacciones de `master` (la base contra
+  la que corren todos los tests de esta sesión) se había llenado después de una sesión larga de tests
+  intensivos, y `master` no tiene `trunc log on chkpt` habilitado (a diferencia de `tempdb`, que sí).
+  **No era ninguna regresión de código** — se resolvió con `DUMP TRANSACTION master WITH TRUNCATE_ONLY`
+  y la suite completa (62 tests: 40 unitarios + 22 funcionales) pasó en verde de inmediato después.
+- Publicado en nuget.org como `Chiola.EntityFrameworkCore.Ase` 9.0.0.
+
+### Nota operativa: el log de `master` en la instancia de desarrollo se puede llenar
+
+La base `master` de la instancia local de ASE (`DESKTOP`) es donde corren todos los tests de este
+proyecto y de `AseClient` — y a diferencia de `tempdb`, no tiene `trunc log on chkpt` habilitado, así
+que su log de transacciones **no se trunca solo**. Con suficiente actividad de tests acumulada en una
+sesión larga, se llena — el síntoma es que cualquier operación logueada (`CREATE TABLE`, etc.) se
+queda "colgada" indefinidamente sin tirar ningún error (el cliente simplemente nunca recibe respuesta;
+del lado del servidor, `sp_who` muestra la sesión en estado `LOG SUSPEND`). Fix: `DUMP TRANSACTION
+master WITH TRUNCATE_ONLY` desde cualquier conexión (no hace falta matar la sesión colgada, se
+libera sola apenas hay espacio). Vale la pena correrlo preventivamente si una corrida de tests contra
+esta instancia empieza a colgarse sin motivo aparente, antes de asumir que es un bug de código.
+
 ### Nota operativa (no del proyecto, del entorno local)
 
 Cada `git push`/`git tag push` en esta máquina puede quedar esperando una ventana de
