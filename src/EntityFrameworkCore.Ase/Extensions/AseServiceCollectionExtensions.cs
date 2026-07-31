@@ -63,6 +63,11 @@ public static class AseServiceCollectionExtensions
             .TryAdd<LoggingDefinitions, AseLoggingDefinitions>()
             .TryAdd<IDatabaseProvider, DatabaseProvider<AseOptionsExtension>>()
 
+            // ISingletonOptions: mecanismo real de EF Core para que un servicio Singleton (acá,
+            // AseTypeMappingSource, para AseDbContextOptionsBuilder.FixMisdetectedCharset) reciba la
+            // configuración del DbContextOptions concreto — mismo patrón que ISqlServerSingletonOptions.
+            .TryAdd<ISingletonOptions, IAseSingletonOptions>(p => p.GetRequiredService<IAseSingletonOptions>())
+
             // --- Fase 2 (Conexión) ---
             .TryAdd<IRelationalConnection>(p => p.GetRequiredService<IAseConnection>())
 
@@ -107,7 +112,9 @@ public static class AseServiceCollectionExtensions
             .TryAdd<IRelationalAnnotationProvider, AseAnnotationProvider>()
 
             .TryAddProviderSpecificServices(
-                b => b.TryAddScoped<IAseConnection, AseRelationalConnection>())
+                b => b
+                    .TryAddScoped<IAseConnection, AseRelationalConnection>()
+                    .TryAddSingleton<IAseSingletonOptions, AseSingletonOptions>())
             .TryAddCoreServices();
 
         return serviceCollection;

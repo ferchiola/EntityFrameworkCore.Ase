@@ -1132,6 +1132,77 @@ caso que ya andaba sigue andando).
 Versión bumpeada a `0.1.6` (pendiente de publicar con el flujo de tag + GitHub Actions documentado
 arriba).
 
+## `FixMisdetectedCharset`: corrección de mojibake cp850/windows-1252 en datos legacy (2026-07-31)
+
+Reportado por el usuario contra una base de **producción real, sin acceso para el asistente**:
+columnas con acentos volvían corruptas (ej. "San Martín 730" → "San MartÝn 730"). Diagnosticado y
+verificado **sin necesidad de acceso a esa base**, con solo un ejemplo concreto (captura de pantalla)
+del texto esperado vs. el texto corrupto.
+
+### Diagnóstico
+
+Byte `0xED` es `í` en `windows-1252`/Latin-1, pero `Ý` en `cp850` (confirmado con
+`System.Text.Encoding.GetEncoding` real, no de memoria — ver tabla de la Fase 4 para el resto de la
+tabla cp850). Coincide exacto con el patrón observado. Conclusión: los bytes en disco son
+`windows-1252` genuino (typical de cualquier app Windows), pero el servidor ASE de esa instancia
+declara `cp850` como su charset (el default histórico típico de instalaciones ASE en Windows, ver
+Fase 4) — probablemente porque quien insertó esos datos originalmente nunca negoció/convirtió el
+charset correctamente. `AdoNetCore.AseClient` confía en lo que el servidor declara vía el token TDS
+`ENVCHANGE`/`TDS_ENV_CHARSET` (ver `EnvChangeTokenHandler` del driver) — no hay forma de pedirle al
+servidor una reinterpretación real sin arriesgar una segunda corrupción distinta si los bytes nunca
+fueron realmente cp850 (el servidor haría una conversión "real" cp850→lo que sea sobre bytes que en
+realidad no eran cp850 válidos). Se optó por una corrección puramente client-side, verificada.
+
+Simulado y confirmado con `System.Text.Encoding` real (no asumido): tomar el string ya mal decodificado
+por el driver, re-codificarlo con el charset que el driver usó (`cp850`) para recuperar los bytes
+crudos originales, y decodificar esos bytes con el charset real (`windows-1252`) — revierte
+perfecto.
+
+### Implementación: `AseDbContextOptionsBuilder.FixMisdetectedCharset(actualCharset, declaredCharset = "cp850")`
+
+- Nueva opción de provider, primera que se agrega desde la Fase 1 (`AseDbContextOptionsBuilder` ya no
+  está vacía).
+- **Arquitectura de servicios — lección real**: el primer intento fue inyectar `IDbContextOptions`
+  directo en el constructor de `AseTypeMappingSource` (Singleton) — compiló pero tiró
+  `NullReferenceException` en runtime, incluso para contextos que ni siquiera usan la opción.
+  `IDbContextOptions` no es resoluble así para un servicio Singleton. El mecanismo real de EF Core
+  para esto es `ISingletonOptions` (interfaz con `Initialize(IDbContextOptions)`/`Validate(...)`, que
+  el framework llama automáticamente después de construir el servicio) — confirmado auditando cómo
+  `SqlServerTypeMappingSource` NO toma opciones directo, sino que otros servicios SQL Server consumen
+  `ISqlServerSingletonOptions` (`SqlServerCompatibilityLevel`, etc.) exactamente por este camino. Se
+  agregaron `IAseSingletonOptions`/`AseSingletonOptions` siguiendo ese patrón al pie de la letra, y
+  `AseTypeMappingSource` ahora depende de `IAseSingletonOptions` en vez de `IDbContextOptions`.
+- **`AseOptionsExtension.ExtensionInfo.ShouldUseSameServiceProvider`** se overrideó para comparar
+  `MisdetectedCharsetFix` — sin esto, dos `DbContext` con distinto valor de esta opción podrían
+  compartir el mismo service provider interno cacheado por EF Core (y por lo tanto la misma instancia
+  Singleton de `AseTypeMappingSource`, con la config de uno filtrando al otro). Mismo patrón que usa
+  `SqlServerOptionsExtension.ExtensionInfo` para `SqlServerCompatibilityLevel`.
+- El fix se aplica en `AseTypeMappingSource.FindMapping`, componiendo un `ValueConverter<string,string>`
+  sobre cualquier mapping cuyo `ClrType` sea `string` vía `CoreTypeMapping.WithComposedConverter(...)`
+  — aplica a **todas** las columnas string del modelo, no hay forma de aplicarlo por-propiedad todavía
+  (no se pidió, y el caso de uso real es "toda la base tiene el mismo problema").
+- **Solo aplica en lectura, a propósito** (`convertToProviderExpression` es identidad) — escrituras
+  nuevas hechas por este mismo provider ya se codifican bien (verificado en la sección de
+  `SaveChanges()` de arriba), aplicar el mismo fix también al escribir las rompería. Limitación
+  documentada explícitamente en el XML doc del método: si el mismo `DbContext` además escribe filas
+  nuevas y las vuelve a leer en la misma sesión, esas filas (correctamente codificadas) van a pasar
+  igual por el fix pensado para datos legacy y el resultado puede salir mal — pensado para contextos
+  de solo lectura sobre datos ya existentes con este problema puntual.
+
+### Tests
+
+`test/EntityFrameworkCore.Ase.FunctionalTests/Storage/MisdetectedCharsetFixTests.cs` (real, contra
+ASE) — para reproducir el escenario contra la instancia de test (que normalmente no tiene este
+problema, porque este mismo driver escribe y lee con el mismo charset) se insertan los bytes crudos de
+`windows-1252` para "San Martín 730" directamente vía un parámetro `binary` + `CONVERT` en SQL,
+bypaseando la codificación de string del driver — simula fielmente "datos que otra aplicación cargó
+mal". Dos tests: sin la opción configurada se lee corrupto (`"San MartÝn 730"`, confirmando que el
+comportamiento sin la opción sigue siendo el de siempre), con `FixMisdetectedCharset("windows-1252")`
+se lee correcto (`"San Martín 730"`). Suite completa: 62 tests (40 unitarios + 22 funcionales contra
+ASE real), 0 fallos.
+
+Versión bumpeada a `0.1.7` (pendiente de publicar).
+
 ### Nota operativa (no del proyecto, del entorno local)
 
 Cada `git push`/`git tag push` en esta máquina puede quedar esperando una ventana de
