@@ -68,4 +68,49 @@ public class AseQuerySqlGenerator : QuerySqlGenerator
             Visit(selectExpression.Limit);
         }
     }
+
+    // true mientras se está generando la lista de proyección (SELECT <acá>) de CUALQUIER SelectExpression
+    // (incluidas subqueries anidadas — ver GenerateProjection). false en cualquier otro lugar (WHERE,
+    // HAVING, ON de un JOIN, etc.), que son posiciones de predicado.
+    private bool _withinProjection;
+
+    /// <remarks>
+    ///     Verificado contra ASE real (probando <c>SELECT EXISTS(...)</c> vs.
+    ///     <c>SELECT CASE WHEN EXISTS(...) THEN 1 ELSE 0 END</c> directo con <c>AseConnection</c>): a
+    ///     diferencia de Postgres/SQLite moderno (que sí soportan <c>EXISTS</c> como valor escalar en la
+    ///     lista de un <c>SELECT</c>, el default del <see cref="QuerySqlGenerator" /> base de EF Core 9),
+    ///     ASE solo acepta <c>EXISTS</c>/<c>NOT EXISTS</c> en posición de predicado (<c>WHERE</c>,
+    ///     <c>HAVING</c>, <c>ON</c>) — como valor tira "Incorrect syntax near the keyword 'EXISTS'". Esto
+    ///     rompía cualquier <c>.Any()</c> usado como resultado final de una query (ej.
+    ///     <c>context.Set&lt;T&gt;().Any(...)</c>), que EF Core traduce a un <c>SELECT</c> cuya única
+    ///     proyección es el <see cref="ExistsExpression" />. En posición de predicado (dentro de un
+    ///     <c>WHERE</c>, ej. un <c>.Any()</c> correlacionado dentro de un <c>.Where()</c>) el <c>EXISTS</c>
+    ///     plano sí funciona y no hace falta envolverlo — confirmado también contra ASE real.
+    /// </remarks>
+    protected override void GenerateProjection(SelectExpression selectExpression)
+    {
+        var wasWithinProjection = _withinProjection;
+        _withinProjection = true;
+        try
+        {
+            base.GenerateProjection(selectExpression);
+        }
+        finally
+        {
+            _withinProjection = wasWithinProjection;
+        }
+    }
+
+    protected override void GenerateExists(ExistsExpression existsExpression, bool negated)
+    {
+        if (!_withinProjection)
+        {
+            base.GenerateExists(existsExpression, negated);
+            return;
+        }
+
+        Sql.Append("CASE WHEN ");
+        base.GenerateExists(existsExpression, negated);
+        Sql.Append(" THEN 1 ELSE 0 END");
+    }
 }

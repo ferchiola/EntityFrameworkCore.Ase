@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.EntityFrameworkCore.Update;
 
 namespace EntityFrameworkCore.Ase.Update.Internal;
@@ -9,19 +10,57 @@ namespace EntityFrameworkCore.Ase.Update.Internal;
 ///     doing so can result in application failures when updating to a new Entity Framework Core release.
 /// </summary>
 /// <remarks>
-///     Placeholder: <see cref="UpdateSqlGenerator" /> no tiene miembros abstractos (los defaults ANSI
-///     ya generan INSERT/UPDATE/DELETE básicos), así que esto compila y probablemente funcione para
-///     casos simples, pero <b>no se probó SaveChanges contra ASE real todavía</b> — eso es una fase
-///     posterior (no pedida explícitamente en la Fase 4, que es solo sobre lectura). Se agregó acá
-///     únicamente porque hace falta un <see cref="IUpdateSqlGenerator" /> registrado para que el
-///     árbol de dependencias de <see cref="Microsoft.EntityFrameworkCore.DbContext" /> se resuelva
-///     (hasta para ejecutar queries de lectura EF Core arma todo el árbol de servicios, incluido el de
-///     escritura) — ver DECISIONS.md, Fase 4.
+///     El <see cref="UpdateSqlGenerator" /> base de EF Core 9 genera por defecto una cláusula
+///     <c>RETURNING</c> (estilo Postgres/SQLite moderno) para leer valores generados por la base
+///     (IDENTITY) o para chequeo de concurrencia. ASE no soporta <c>RETURNING</c> ni el <c>OUTPUT</c>
+///     de SQL Server — no hay ninguna forma de leer el valor insertado en el mismo statement. Por eso
+///     se hereda de <see cref="UpdateAndSelectSqlGenerator" /> (el mismo patrón que usa este provider
+///     de MySQL/Pomelo, y que usaba SQLite antes de la versión 3.35): INSERT/UPDATE/DELETE seguido de
+///     un SELECT separado (mismo batch, sin round-trip adicional) que lee el valor generado o confirma
+///     las filas afectadas.
 /// </remarks>
-public class AseUpdateSqlGenerator : UpdateSqlGenerator
+public class AseUpdateSqlGenerator : UpdateAndSelectSqlGenerator
 {
     public AseUpdateSqlGenerator(UpdateSqlGeneratorDependencies dependencies)
         : base(dependencies)
     {
     }
+
+    /// <remarks>
+    ///     ASE no tiene un equivalente a <c>SCOPE_IDENTITY()</c> (ver DECISIONS.md, Fase 0) — la
+    ///     variable global de sesión <c>@@identity</c> es la única forma documentada de leer el último
+    ///     valor IDENTITY generado. Verificado contra ASE real (ver DECISIONS.md).
+    /// </remarks>
+    protected override void AppendIdentityWhereCondition(
+        StringBuilder commandStringBuilder,
+        IColumnModification columnModification)
+    {
+        SqlGenerationHelper.DelimitIdentifier(commandStringBuilder, columnModification.ColumnName);
+        commandStringBuilder.Append(" = ").Append("@@identity");
+    }
+
+    /// <remarks>
+    ///     <c>@@rowcount</c> es la variable global de sesión que expone la cantidad de filas afectadas
+    ///     por el statement anterior — heredada de Sybase, existe también en SQL Server. Verificado
+    ///     contra ASE real que retiene su valor entre el INSERT/UPDATE/DELETE y el SELECT que se
+    ///     ejecuta a continuación en el mismo batch (ver DECISIONS.md).
+    /// </remarks>
+    protected override ResultSetMapping AppendSelectAffectedCountCommand(
+        StringBuilder commandStringBuilder,
+        string name,
+        string? schema,
+        int commandPosition)
+    {
+        commandStringBuilder
+            .Append("SELECT @@rowcount")
+            .AppendLine(SqlGenerationHelper.StatementTerminator)
+            .AppendLine();
+
+        return ResultSetMapping.LastInResultSet | ResultSetMapping.ResultSetWithRowsAffectedOnly;
+    }
+
+    protected override void AppendRowsAffectedWhereCondition(
+        StringBuilder commandStringBuilder,
+        int expectedRowsAffected)
+        => commandStringBuilder.Append("@@rowcount = ").Append(expectedRowsAffected);
 }

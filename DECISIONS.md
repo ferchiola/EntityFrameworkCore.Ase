@@ -1034,6 +1034,104 @@ falta repetir este diagnóstico.
 `--skip-duplicate` se agregó al `dotnet nuget push` del workflow para que un re-run (manual o
 reintentado) no falle con 409 si la versión ya se había publicado en un intento anterior.
 
+## SaveChanges() de punta a punta (INSERT/UPDATE/DELETE vía el pipeline normal, no ExecuteSqlRaw)
+
+Pendiente desde la Fase 4 (ver ahí: `AseUpdateSqlGenerator`/`AseModificationCommandBatchFactory` eran
+placeholders sin probar). Retomado a pedido explícito del usuario.
+
+### Hallazgo clave: el `UpdateSqlGenerator` base de EF Core 9 asume `RETURNING`, no `OUTPUT`
+
+La guía/código de referencia original (SQL Server) usa `OUTPUT INSERTED.col`, pero **ese ya no es el
+comportamiento por defecto de la clase base** en EF Core 9: `UpdateSqlGenerator.AppendInsertOperation`
+genera por defecto una cláusula `RETURNING` (estilo Postgres/SQLite moderno) para leer valores
+generados (IDENTITY) o para concurrencia — confirmado leyendo el código fuente real de
+`dotnet/efcore` (tag `v9.0.18`). ASE no soporta ni `RETURNING` ni `OUTPUT`.
+
+La clase base correcta para este caso — confirmada auditando cómo la resuelven MySQL/Pomelo (nunca
+tuvo `RETURNING`) y SQLite en versiones viejas (`< 3.35`, antes de tener `RETURNING`) — es
+`UpdateAndSelectSqlGenerator`: genera el INSERT/UPDATE/DELETE normal, seguido de un `SELECT` separado
+(mismo batch de texto, sin round-trip HTTP/TCP adicional) que lee el valor generado o confirma las
+filas afectadas.
+
+### `AseUpdateSqlGenerator : UpdateAndSelectSqlGenerator`
+
+- `AppendIdentityWhereCondition`: `[Col] = @@identity`. ASE no tiene equivalente a
+  `SCOPE_IDENTITY()` (ver Fase 0) — `@@identity` (variable global de sesión) es la única forma
+  documentada. **Verificado contra ASE real** que retiene el valor correcto entre el INSERT y el
+  SELECT que se ejecuta a continuación en el mismo batch, incluso con múltiplos INSERT en el mismo
+  `SaveChanges()` (test `Insert_multiple_rows_reads_back_distinct_identity_values`).
+- `AppendSelectAffectedCountCommand` / `AppendRowsAffectedWhereCondition`: `SELECT @@rowcount` /
+  `@@rowcount = N`. `@@rowcount` es una variable heredada de Sybase (por eso también existe en SQL
+  Server) — verificado contra ASE real que conserva el valor del statement anterior al momento de
+  evaluarse en el SELECT siguiente.
+
+Los 5 tests de `test/EntityFrameworkCore.Ase.FunctionalTests/Update/SaveChangesEndToEndTests.cs`
+(inserción con lectura de identity, inserción múltiple con identities distintas, update, delete, y
+los tres mezclados en un mismo `SaveChanges()`) pasan contra ASE real.
+
+### Bug real encontrado de paso (no es del pipeline de escritura): `.Any()` como resultado de query rompía contra ASE
+
+Al escribir el test de `Delete` (que verifica con `context.Gadgets.Any(g => g.Id == id)`), apareció
+`AseException: Incorrect syntax near the keyword 'EXISTS'` — **no relacionado con `SaveChanges`**, es
+un bug de la Fase 4 (SQL Generation de lectura) que nunca se había disparado porque ningún test previo
+usaba `.Any()` como resultado final de una query.
+
+Causa raíz confirmada probando variantes de SQL directo contra ASE real (`AseConnection` crudo, sin
+pasar por EF Core):
+
+| SQL probado | Resultado |
+|---|---|
+| `SELECT EXISTS (SELECT 1 FROM ...)` (EXISTS como valor escalar de un SELECT) | ❌ "Incorrect syntax near the keyword 'EXISTS'" |
+| `SELECT CASE WHEN EXISTS (SELECT 1 FROM ...) THEN 1 ELSE 0 END` | ✅ funciona |
+| `WHERE EXISTS (SELECT 1 FROM ...)` (EXISTS en posición de predicado) | ✅ funciona tal cual, sin envolver |
+
+A diferencia de Postgres/SQLite moderno (que sí soportan `EXISTS` como valor escalar — es el default
+que genera el `QuerySqlGenerator` base de EF Core 9 para `.Any()` usado como resultado de una query,
+ej. `context.Set<T>().Any(predicado)`), ASE solo acepta `EXISTS`/`NOT EXISTS` en posición de
+predicado (`WHERE`/`HAVING`/`ON`). Un `.Any()` correlacionado *dentro* de un `.Where()` ya funcionaba
+bien (queda en posición de predicado); lo que rompía era `.Any()` como resultado final.
+
+**Fix en `AseQuerySqlGenerator`**: se agregó un flag interno (`_withinProjection`, true solo durante
+`GenerateProjection`, con guardado/restauración correcto para queries anidadas) para distinguir
+"value position" (lista de un `SELECT`) de "predicate position" (`WHERE`/`HAVING`/`ON`). Se
+overrideó `GenerateExists` para envolver en `CASE WHEN ... THEN 1 ELSE 0 END` únicamente cuando
+`_withinProjection` es true — en predicado se deja el `EXISTS` plano tal cual (ya funciona, y
+envolverlo ahí sería sintácticamente inválido: `WHERE CASE WHEN ... END` no es una condición de
+búsqueda válida en T-SQL/ASE).
+
+No se investigó el mecanismo interno exacto que usa `SqlServerQuerySqlGenerator` para resolver el
+mismo problema (SQL Server tampoco soporta `EXISTS` como valor escalar) — se auditaron varias clases
+candidatas (`SqlServerQueryTranslationPostprocessor`, `RelationalTypeMappingPostprocessor`) sin
+encontrar la pieza exacta; en vez de seguir esa pista se optó por una solución propia, más simple,
+verificada directamente contra ASE real. Cubierto por dos tests nuevos en `BasicQueryTests.cs`:
+`Any_as_root_query_result` (el caso que rompía) y `Any_correlated_inside_Where` (confirma que el
+caso que ya andaba sigue andando).
+
+### Pendiente / fuera de alcance
+
+- Solo se cubrió el caso `.Any()`. Otros usos de un booleano en posición de valor (ej. proyectar
+  `x.Precio > 10` directamente en un `.Select()`, sin pasar por `.Any()`) no se probaron — si en el
+  futuro aparece un caso similar, el mismo mecanismo (`_withinProjection` + `GenerateExists`) sirve de
+  plantilla, pero haría falta extenderlo a otros tipos de `SqlExpression` booleanos si el problema se
+  repite ahí.
+- No se probó `SaveChanges()` con entidades que tengan un token de concurrencia (`rowversion`/`IsRowVersion`)
+  — ASE no tiene un tipo equivalente (ver Fase 0/3), así que ese escenario ni siquiera está modelado
+  todavía en `AseTypeMappingSource`. Los tests de esta sección no usan concurrency tokens.
+- No se probó batching de múltiples INSERT en un solo statement (`AseModificationCommandBatchFactory`
+  sigue usando `SingularModificationCommandBatch`, un comando por round-trip — ver Fase 4/decisión
+  original, no se revisó acá).
+
+### Tests
+
+- `test/EntityFrameworkCore.Ase.FunctionalTests/Update/SaveChangesEndToEndTests.cs` (5 tests, real).
+- `test/EntityFrameworkCore.Ase.FunctionalTests/Query/BasicQueryTests.cs`: 2 tests nuevos
+  (`Any_as_root_query_result`, `Any_correlated_inside_Where`).
+- Suite completa verificada en verde después del cambio: 60 tests (40 unitarios + 20 funcionales
+  contra ASE real), 0 fallos.
+
+Versión bumpeada a `0.1.6` (pendiente de publicar con el flujo de tag + GitHub Actions documentado
+arriba).
+
 ### Nota operativa (no del proyecto, del entorno local)
 
 Cada `git push`/`git tag push` en esta máquina puede quedar esperando una ventana de

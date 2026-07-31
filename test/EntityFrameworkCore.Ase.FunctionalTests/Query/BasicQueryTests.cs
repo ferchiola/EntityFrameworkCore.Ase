@@ -112,6 +112,28 @@ public class BasicQueryTests : IDisposable
     }
 
     [Fact]
+    public void Any_as_root_query_result()
+    {
+        Assert.True(_context.Widgets.Any(w => w.Name == "Gamma"));
+        Assert.False(_context.Widgets.Any(w => w.Name == "NoExiste"));
+    }
+
+    [Fact]
+    public void Any_correlated_inside_Where()
+    {
+        _context.Database.ExecuteSqlRaw("IF OBJECT_ID('AseProviderTestTags') IS NOT NULL DROP TABLE AseProviderTestTags");
+        _context.Database.ExecuteSqlRaw("CREATE TABLE AseProviderTestTags (WidgetId int, Label varchar(20))");
+        _context.Database.ExecuteSqlRaw("INSERT INTO AseProviderTestTags VALUES (1, 'shiny')");
+
+        var results = _context.Widgets
+            .Where(w => _context.Set<Tag>().Any(t => t.WidgetId == w.Id))
+            .Select(w => w.Name)
+            .ToList();
+
+        Assert.Equal(["Alpha"], results);
+    }
+
+    [Fact]
     public void Simple_join()
     {
         _context.Database.ExecuteSqlRaw("IF OBJECT_ID('AseProviderTestTags') IS NOT NULL DROP TABLE AseProviderTestTags");
