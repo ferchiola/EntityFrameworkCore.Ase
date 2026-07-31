@@ -19,19 +19,14 @@ public class AseDbContextOptionsBuilder
     }
 
     /// <summary>
-    ///     Corrige, al leer, columnas <c>string</c> cuyos bytes reales en disco fueron escritos con un
-    ///     charset distinto del que el servidor ASE declara como propio (ej. datos cargados por una
-    ///     aplicación que nunca negoció el charset correctamente, mientras el servidor sigue declarando
-    ///     su default histórico).
+    ///     Corrige columnas <c>string</c> cuyos bytes reales en disco fueron escritos con un charset
+    ///     distinto del que el servidor ASE declara como propio (ej. datos cargados por una aplicación
+    ///     que nunca negoció el charset correctamente, mientras el servidor sigue declarando su default
+    ///     histórico).
     /// </summary>
     /// <param name="actualCharset">
     ///     El charset con el que los bytes fueron realmente escritos (nombre reconocido por
     ///     <see cref="System.Text.Encoding.GetEncoding(string)" />, ej. <c>"windows-1252"</c>).
-    /// </param>
-    /// <param name="declaredCharset">
-    ///     El charset que el servidor ASE declara/negocia (lo que <c>AdoNetCore.AseClient</c> usa hoy
-    ///     para decodificar) — por defecto <c>"cp850"</c>, el default histórico típico de instalaciones
-    ///     ASE en Windows (ver DECISIONS.md).
     /// </param>
     /// <remarks>
     ///     <para>
@@ -43,22 +38,22 @@ public class AseDbContextOptionsBuilder
     ///         tabla equivocada.
     ///     </para>
     ///     <para>
-    ///         El fix re-codifica el string ya (mal) decodificado usando <paramref name="declaredCharset" />
-    ///         — recuperando los bytes crudos originales — y lo vuelve a decodificar con
-    ///         <paramref name="actualCharset" />.
+    ///         Implementado a nivel driver (<c>Chiola.AseClient</c> ≥ 9.0.1, keyword de connection
+    ///         string <c>ActualCharset</c>) desde 2026-07-31 en vez de a nivel EF Core — este método es
+    ///         ahora solo un atajo que le agrega <c>ActualCharset=&lt;actualCharset&gt;</c> al connection
+    ///         string, para no tener que editarlo a mano. Ver <c>DECISIONS.md</c> de este proyecto y de
+    ///         <c>AseClient</c> para el porqué del cambio de lugar (una sola decodificación directa en
+    ///         vez de deshacer una mala, aplica a cualquier consumidor del driver, y es bidireccional —
+    ///         a diferencia de la versión anterior de este método, que solo corregía lecturas).
     ///     </para>
     ///     <para>
-    ///         <b>Solo aplica en lectura</b> (no al escribir) — a propósito. Escrituras nuevas hechas a
-    ///         través de este mismo provider ya quedan correctamente codificadas por el driver (round-trip
-    ///         verificado contra ASE real, ver DECISIONS.md), así que aplicar el mismo fix también al
-    ///         escribir corrompería datos que nunca estuvieron mal. <b>Importante</b>: si este
-    ///         <see cref="DbContext" /> además <i>escribe</i> filas nuevas y las volvés a leer en la
-    ///         misma sesión/proceso, esas filas nuevas — correctamente codificadas — van a pasar
-    ///         igual por este fix pensado para datos legacy, y el resultado puede salir mal. Pensado
-    ///         para contextos de solo lectura sobre datos existentes con este problema puntual, no como
-    ///         un fix general de charset bidireccional.
+    ///         <b>No combinar con un <c>ActualCharset</c> ya presente en el connection string</b> — este
+    ///         método simplemente lo agrega, sin deduplicar.
     ///     </para>
     /// </remarks>
-    public virtual AseDbContextOptionsBuilder FixMisdetectedCharset(string actualCharset, string declaredCharset = "cp850")
-        => WithOption(e => e.WithMisdetectedCharsetFix(declaredCharset, actualCharset));
+    public virtual AseDbContextOptionsBuilder FixMisdetectedCharset(string actualCharset)
+        => WithOption(e => (AseOptionsExtension)e.WithConnectionString(AppendActualCharset(e.ConnectionString, actualCharset)));
+
+    private static string AppendActualCharset(string? connectionString, string actualCharset)
+        => $"{connectionString};ActualCharset={actualCharset};";
 }

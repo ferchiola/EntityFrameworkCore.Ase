@@ -1,9 +1,5 @@
 using System.Data;
-using System.Text;
-using EntityFrameworkCore.Ase.Infrastructure.Internal;
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
-using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace EntityFrameworkCore.Ase.Storage.Internal;
 
@@ -141,42 +137,15 @@ public class AseTypeMappingSource : RelationalTypeMappingSource
             { "unitext", UnboundedUnicodeString }
         };
 
-    // Ver AseDbContextOptionsBuilder.FixMisdetectedCharset. Null si no está configurado (caso normal).
-    // AseTypeMappingSource es Singleton (dictado por EF Core) pero distintas configuraciones de esta
-    // opción usan service providers internos distintos — ver AseOptionsExtension.ExtensionInfo.
-    // ShouldUseSameServiceProvider — así que leerlo una sola vez acá, en el constructor, es seguro.
-    private readonly ValueConverter<string, string>? _misdetectedCharsetFixConverter;
-
-    // Mismo registro que AseRelationalConnection/AseDatabaseModelFactory (Fases 4/5) — Encoding.GetEncoding
-    // de un charset legacy (cp850, etc.) tira "not supported" sin esto, y este constructor puede correr
-    // antes de que cualquiera de esos otros dos haya tenido chance de registrarlo. Idempotente.
-    static AseTypeMappingSource() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-
     public AseTypeMappingSource(
         TypeMappingSourceDependencies dependencies,
-        RelationalTypeMappingSourceDependencies relationalDependencies,
-        IAseSingletonOptions aseSingletonOptions)
+        RelationalTypeMappingSourceDependencies relationalDependencies)
         : base(dependencies, relationalDependencies)
     {
-        var fix = aseSingletonOptions.MisdetectedCharsetFix;
-        if (fix is { } f)
-        {
-            var declared = Encoding.GetEncoding(f.DeclaredCharset);
-            var actual = Encoding.GetEncoding(f.ActualCharset);
-            _misdetectedCharsetFixConverter = new ValueConverter<string, string>(
-                convertToProviderExpression: s => s,
-                convertFromProviderExpression: s => actual.GetString(declared.GetBytes(s)));
-        }
     }
 
     protected override RelationalTypeMapping? FindMapping(in RelationalTypeMappingInfo mappingInfo)
-    {
-        var mapping = base.FindMapping(mappingInfo) ?? FindRawMapping(mappingInfo)?.WithTypeMappingInfo(mappingInfo);
-
-        return mapping != null && mapping.ClrType == typeof(string) && _misdetectedCharsetFixConverter != null
-            ? (RelationalTypeMapping)mapping.WithComposedConverter(_misdetectedCharsetFixConverter)
-            : mapping;
-    }
+        => base.FindMapping(mappingInfo) ?? FindRawMapping(mappingInfo)?.WithTypeMappingInfo(mappingInfo);
 
     private static RelationalTypeMapping? FindRawMapping(RelationalTypeMappingInfo mappingInfo)
     {

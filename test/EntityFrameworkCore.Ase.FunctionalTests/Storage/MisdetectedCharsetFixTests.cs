@@ -20,6 +20,12 @@ namespace EntityFrameworkCore.Ase.FunctionalTests.Storage;
 ///     windows-1252 directamente vía un parámetro <c>binary</c> + <c>CONVERT</c> en SQL — bypaseando
 ///     por completo la codificación de string del driver, para simular fielmente "datos que otra
 ///     aplicación escribió mal".
+///
+///     Desde 2026-07-31 <c>FixMisdetectedCharset</c> es un atajo que agrega
+///     <c>ActualCharset=&lt;charset&gt;</c> al connection string — el fix real vive en
+///     <c>Chiola.AseClient</c> (ver su propio <c>DECISIONS.md</c>), no acá. A diferencia de la versión
+///     anterior (un <c>ValueConverter</c> de solo lectura a nivel EF Core), ahora es bidireccional —
+///     ver <see cref="With_the_fix_newly_written_data_also_round_trips_correctly" />.
 /// </remarks>
 public class MisdetectedCharsetFixTests : IDisposable
 {
@@ -81,6 +87,27 @@ public class MisdetectedCharsetFixTests : IDisposable
         var name = context.Rows.Single(r => r.Id == 1).Name;
 
         Assert.Equal("San Martín 730", name);
+    }
+
+    [Fact]
+    public void With_the_fix_newly_written_data_also_round_trips_correctly()
+    {
+        // Unlike the old read-only ValueConverter-based fix, ActualCharset (see Chiola.AseClient's own
+        // DECISIONS.md) is bidirectional - a row written and read back through the same FixedContext
+        // should round-trip correctly, not just legacy data.
+        const string original = "Configuración - Año - Ñandú - áéíóú";
+
+        using (var context = new FixedContext())
+        {
+            context.Rows.Add(new Row { Id = 2, Name = original });
+            context.SaveChanges();
+        }
+
+        using (var context = new FixedContext())
+        {
+            var name = context.Rows.Single(r => r.Id == 2).Name;
+            Assert.Equal(original, name);
+        }
     }
 
     private class PlainContext : DbContext

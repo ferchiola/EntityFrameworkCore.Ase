@@ -1261,6 +1261,48 @@ master WITH TRUNCATE_ONLY` desde cualquier conexión (no hace falta matar la ses
 libera sola apenas hay espacio). Vale la pena correrlo preventivamente si una corrida de tests contra
 esta instancia empieza a colgarse sin motivo aparente, antes de asumir que es un bug de código.
 
+## `FixMisdetectedCharset` reimplementado sobre `Chiola.AseClient` `ActualCharset` (2026-07-31)
+
+El usuario reportó "seguir con el problema de encoding en producción" tras actualizar a la versión 9 —
+resultó ser que nunca había llamado a `.FixMisdetectedCharset(...)` al hacer el upgrade (confusión, no
+bug). Al aclarar eso surgió la pregunta real: ya que ahora se mantiene también el driver
+(`Chiola.AseClient`), ¿por qué no arreglar el problema ahí en vez de en la capa de EF Core? Se decidió
+que sí — ver `AseClient/DECISIONS.md` (`ActualCharset`, mismo día) para el detalle completo del
+porqué (una sola decodificación directa en vez de deshacer una mala, bidireccional en vez de
+solo-lectura, y beneficia a cualquier consumidor del driver, no solo a EF Core).
+
+### Qué cambió acá
+
+`FixMisdetectedCharset(actualCharset)` (perdió el parámetro `declaredCharset`, ya no hace falta — el
+driver ignora completamente lo que declare el servidor cuando `ActualCharset` está seteado) ahora es
+apenas un atajo: agrega `ActualCharset=<actualCharset>` al connection string vía
+`AseOptionsExtension.WithConnectionString` heredado, en vez de armar un `ValueConverter` propio.
+Eliminado por completo el mecanismo que se había armado específicamente para la versión anterior de
+este fix:
+
+- `IAseSingletonOptions`/`AseSingletonOptions` — ya no hace falta ningún `ISingletonOptions` custom,
+  porque `AseTypeMappingSource` no necesita saber nada de esta opción (vuelve a su versión original,
+  sin el `ValueConverter` compuesto).
+- `AseOptionsExtension.MisdetectedCharsetFix`/`WithMisdetectedCharsetFix`/el override de
+  `ShouldUseSameServiceProvider` — ya no hay ningún estado propio que afecte a un servicio Singleton,
+  así que `AseOptionsExtension` vuelve a estar vacía, como en las Fases 1-7 originales.
+- `Chiola.AseClient` en el `.csproj` sube de `9.0.0` a `9.0.1` (versión mínima real que tiene
+  `ActualCharset`).
+
+### Tests
+
+`test/EntityFrameworkCore.Ase.FunctionalTests/Storage/MisdetectedCharsetFixTests.cs`: los dos tests
+existentes (sin fix lee corrupto, con fix lee correcto) siguen pasando tal cual, sin cambios — la
+firma pública (`o.FixMisdetectedCharset("windows-1252")`) no cambió su comportamiento observable para
+ese caso. Se agregó un tercer test,
+`With_the_fix_newly_written_data_also_round_trips_correctly`, que escribe una fila nueva a través de
+un contexto con el fix activo y confirma que se lee de vuelta correcta — cubre el comportamiento
+nuevo (bidireccional) que la versión anterior de este fix explícitamente no tenía. Suite completa: 63
+tests (40 unitarios + 23 funcionales contra ASE real), 0 fallos.
+
+Versión bumpeada de `9.0.0` a `9.0.1` (mismo criterio que `Chiola.AseClient`: alinear los números de
+versión de los dos paquetes).
+
 ### Nota operativa (no del proyecto, del entorno local)
 
 Cada `git push`/`git tag push` en esta máquina puede quedar esperando una ventana de
