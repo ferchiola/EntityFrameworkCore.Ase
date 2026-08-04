@@ -11,7 +11,7 @@
          ensamblado/namespace se mantienen como EntityFrameworkCore.Ase (no se pidió renombrarlos,
          solo el nombre del paquete NuGet) — ver DECISIONS.md, Fase 7. -->
     <PackageId>Chiola.EntityFrameworkCore.Ase</PackageId>
-    <Version>9.0.1</Version>
+    <Version>9.0.2</Version>
     <Authors>Fernando Chiola</Authors>
     <Description>Entity Framework Core provider for SAP ASE (Sybase Adaptive Server Enterprise).</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
@@ -22,7 +22,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Chiola.AseClient" Version="9.0.1" />
+    <PackageReference Include="Chiola.AseClient" Version="9.0.2" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="9.*" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="9.*" PrivateAssets="all" />
     <PackageReference Include="System.Text.Encoding.CodePages" Version="10.0.9" />

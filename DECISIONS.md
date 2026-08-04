@@ -1309,3 +1309,25 @@ Cada `git push`/`git tag push` en esta máquina puede quedar esperando una venta
 `git-credential-manager` titulada "Select an account" que no es visible por comandos — solo aparece
 como ventana de Windows. Si un push parece colgado, chequear procesos con
 `Get-Process | Where-Object MainWindowTitle` antes de asumir que falló.
+
+## `Chiola.AseClient` 9.0.1 → 9.0.2: logout TDS prolijo en `Dispose()` (2026-08-04)
+
+Seguimiento directo del fix documentado en `AseClient/DECISIONS.md` (2026-08-04): una DBA reportó
+logs de ASE con `Cannot read, host process disconnected` para las conexiones con scope de `a consumer project`
+(various internal scopes) — `InternalConnection.Dispose()` cerraba el socket TCP
+directo sin mandar el paquete de logout TDS, algo que existía desde la base del driver original pero
+que el idle sweep proactivo (agregado el 2026-07-31) hizo mucho más frecuente/visible. Arreglado a
+nivel driver, publicado como `Chiola.AseClient` 9.0.2 en nuget.org.
+
+### Qué cambió acá
+
+Solo el bump de la referencia: `<PackageReference Include="Chiola.AseClient" Version="9.0.2" />` (era
+`9.0.1`). Ningún código de este provider depende de comportamiento de logout/disconnect — es
+transparente para EF Core, el fix vive enteramente dentro del driver. Versión de este paquete
+bumpeada de `9.0.1` a `9.0.2`, mismo criterio ya establecido de alinear los números de versión de los
+dos paquetes.
+
+### Tests
+
+Suite completa: 63 tests (40 unitarios + 23 funcionales contra ASE real), 0 fallos — sin cambios de
+comportamiento esperados ni observados.
