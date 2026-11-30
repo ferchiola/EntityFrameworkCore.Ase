@@ -1331,3 +1331,49 @@ dos paquetes.
 
 Suite completa: 63 tests (40 unitarios + 23 funcionales contra ASE real), 0 fallos — sin cambios de
 comportamiento esperados ni observados.
+
+## `AseStringMethodTranslator`: soporte de `string.Substring` (2026-11-30)
+
+Motivo: en `a consumer project` (proyecto consumidor, migrado a este provider el 2026-07-31/08-01), un `Where`
+sobre `ExampleTable` con `ExampleColumn.Substring(2, 1) == "."` tiraba el típico error de EF Core "The
+LINQ expression ... could not be translated" al ejecutarse por primera vez contra ASE real en
+Testing/Producción — `AseStringMethodTranslator` nunca había implementado `Substring` (quedó
+explícitamente diferido en la Fase 4 original, junto con `Replace`/`IndexOf`).
+
+Implementación: ambos overloads de `string.Substring` (`(int)` y `(int, int)`) traducen a
+`SUBSTRING(expr, start, length)` — misma función que SQL Server/T-SQL, confirmado que existe en
+Sybase/ASE con idéntica firma. Dos diferencias respecto a como lo hace
+`SqlServerStringMethodTranslator`:
+- **Offset**: `string.Substring` de .NET es 0-based: se suma 1 al `start` recibido antes de mandarlo a
+  SQL (1-based).
+- **Largo opcional**: a diferencia de SQL Server (donde el tercer argumento de `SUBSTRING` también es
+  requerido, pero EF Core ya resuelve ese caso con `LEN`), acá se replica el mismo patrón: cuando el
+  overload de un solo argumento no provee `length`, se calcula como `LEN(expr) - start` (ya usando el
+  `start` 0-based original, antes del +1, que es exactamente "caracteres restantes desde ahí").
+
+**No verificado contra ASE real** (ver más abajo) — a diferencia del resto de los métodos de este
+traductor (`UPPER`/`LOWER`/`LTRIM`/`RTRIM`, y `LEN` en `AseMemberTranslator`), que sí están confirmados
+contra una instancia real. Se basa en documentación de Sybase ASE (`SUBSTRING` es sintaxis T-SQL
+estándar, sin diferencias documentadas) pero no se pudo correr ni un test funcional ni una prueba
+manual con `isql` antes de publicar.
+
+### Por qué no se verificó
+
+Las dos instancias ASE disponibles en este entorno estaban caídas por licencia al momento de este
+cambio:
+- **Trial local (`DESKTOP`, `C:\SAP\ASE-16_1`)**: licencia FlexNet/SySAM vencida — el servicio
+  `SYBSQL_DESKTOP` no bootea (`DESKTOP.log`: "There is no valid license for ASE server product...
+  Server will not boot."). Era exactamente el riesgo ya anotado en el `CLAUDE.md` raíz ("esa instancia
+  local es una Trial que eventualmente caduca").
+- **Instancia dedicada (`sqlserver`/`that instance`, its documented address)**: según el `CLAUDE.md` raíz estaba
+  en modo *grace* con fecha límite 2026-11-03 para instalar una licencia `ASE_CORE` válida — no se
+  confirmó si se apagó sola en esa fecha (no revisado en esta sesión, decisión explícita del usuario de
+  no bloquear esto en arreglar la licencia).
+
+**Pendiente**: correr un test funcional real (`AseStringMethodTranslatorFunctionalTests` o agregarlo a
+la suite de 23 existente) contra cualquiera de las dos instancias en cuanto alguna tenga licencia
+válida de nuevo, para confirmar el SQL generado y el resultado real (sobre todo el cálculo de `length`
+en el overload de un argumento, y el comportamiento con `start`/`length` fuera de rango — ASE podría
+diferir de .NET ahí, sin confirmar).
+
+Versión bumpeada de `9.0.2` a `9.0.3`.
