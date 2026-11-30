@@ -1365,7 +1365,7 @@ cambio:
   `SYBSQL_DESKTOP` no bootea (`DESKTOP.log`: "There is no valid license for ASE server product...
   Server will not boot."). Era exactamente el riesgo ya anotado en el `CLAUDE.md` raíz ("esa instancia
   local es una Trial que eventualmente caduca").
-- **Instancia dedicada (`sqlserver`/`that instance`, its documented address)**: según el `CLAUDE.md` raíz estaba
+- **Instancia dedicada** (ver CLAUDE.md raíz para los datos de acceso): según ese mismo archivo estaba
   en modo *grace* con fecha límite 2026-11-03 para instalar una licencia `ASE_CORE` válida — no se
   confirmó si se apagó sola en esa fecha (no revisado en esta sesión, decisión explícita del usuario de
   no bloquear esto en arreglar la licencia).
