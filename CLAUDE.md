@@ -1,3 +1,34 @@
+## Confidencialidad — este repo es público
+
+**Regla permanente (pedido explícito, 2026-11-30): nada de información de proyectos/clientes que
+consumen este paquete puede quedar en el repo de GitHub** (`github.com/ferchiola/EntityFrameworkCore.Ase`,
+público) — ni en código, ni en comentarios, ni en `DECISIONS.md`, ni en mensajes de commit. Motivo
+concreto: `DECISIONS.md` terminó mencionando el nombre de un proyecto cliente real en al menos dos
+puntos — una vez el 2026-08-04 (seguimiento de un fix de `Chiola.AseClient`) y otra el 2026-11-30 (el
+bug de `Substring` que motivó esta regla), ambas ya pusheadas a `main` antes de notar el problema. El
+nombre en cuestión (y cualquier otro proyecto consumidor real) **no debe escribirse en este archivo ni
+en ningún otro archivo de este repo** — vive solo en el `CLAUDE.md` raíz del contenedor de proyectos
+(fuera de este repo, privado) si hace falta consultarlo.
+
+**Cómo aplicar esto de acá en adelante, en cualquier sesión que toque este repo:**
+- Antes de commitear, repasar el diff (no solo los archivos tocados) buscando nombres de proyectos
+  consumidores o de clientes reales (la lista de candidatos está en `projects/` del `CLAUDE.md` raíz
+  del contenedor, no acá), o detalle de su dominio de negocio (ej. a qué tipo de empresa pertenecen,
+  nombres de tablas/columnas que identifiquen el sistema de origen real).
+- Si hace falta documentar el motivo de un cambio (`DECISIONS.md`, mensaje de commit), describirlo en
+  términos genéricos: "un proyecto consumidor reportó...", "se detectó al ejecutar contra una app
+  cliente...", sin nombrar cuál. El *qué* (el bug, el fix, el tradeoff técnico) sí es información de
+  este repo; el *quién lo encontró* no.
+- Si en algún momento se desliza un nombre real en un commit ya pusheado, **no asumir que basta con
+  corregir el archivo en un commit nuevo** — el nombre sigue en el historial de git (diff de ese
+  commit) y accesible públicamente mientras no se reescriba el historial. Avisar al usuario
+  explícitamente y preguntar si reescribir y forzar el push (acción destructiva sobre un repo
+  compartido, confirmar siempre antes) — aclarando que igual puede quedar un rastro mientras GitHub no
+  haga garbage collection de los commits colgantes (p. ej. los runs ya corridos de GitHub Actions
+  siguen referenciando el SHA viejo indefinidamente).
+
+---
+
 ## Contexto que le das a Claude Code
 
 ```

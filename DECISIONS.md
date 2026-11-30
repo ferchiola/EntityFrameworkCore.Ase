@@ -1313,8 +1313,8 @@ como ventana de Windows. Si un push parece colgado, chequear procesos con
 ## `Chiola.AseClient` 9.0.1 → 9.0.2: logout TDS prolijo en `Dispose()` (2026-08-04)
 
 Seguimiento directo del fix documentado en `AseClient/DECISIONS.md` (2026-08-04): una DBA reportó
-logs de ASE con `Cannot read, host process disconnected` para las conexiones con scope de `a consumer project`
-(various internal scopes) — `InternalConnection.Dispose()` cerraba el socket TCP
+logs de ASE con `Cannot read, host process disconnected` para las conexiones de un proyecto
+consumidor — `InternalConnection.Dispose()` cerraba el socket TCP
 directo sin mandar el paquete de logout TDS, algo que existía desde la base del driver original pero
 que el idle sweep proactivo (agregado el 2026-07-31) hizo mucho más frecuente/visible. Arreglado a
 nivel driver, publicado como `Chiola.AseClient` 9.0.2 en nuget.org.
@@ -1334,9 +1334,9 @@ comportamiento esperados ni observados.
 
 ## `AseStringMethodTranslator`: soporte de `string.Substring` (2026-11-30)
 
-Motivo: en `a consumer project` (proyecto consumidor, migrado a este provider el 2026-07-31/08-01), un `Where`
-sobre `ExampleTable` con `ExampleColumn.Substring(2, 1) == "."` tiraba el típico error de EF Core "The
-LINQ expression ... could not be translated" al ejecutarse por primera vez contra ASE real en
+Motivo: en un proyecto consumidor (migrado a este provider el 2026-07-31/08-01), un `Where` con un
+`.Substring(2, 1) == "."` sobre una columna de texto tiraba el típico error de EF Core "The LINQ
+expression ... could not be translated" al ejecutarse por primera vez contra ASE real en
 Testing/Producción — `AseStringMethodTranslator` nunca había implementado `Substring` (quedó
 explícitamente diferido en la Fase 4 original, junto con `Replace`/`IndexOf`).
 
